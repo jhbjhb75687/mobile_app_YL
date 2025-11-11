@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Yalidine Locker Control</title>
+    <!-- Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Firebase Libraries -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, setLogLevel, doc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- Configuration ---
+        // User's provided Firebase config
+        const firebaseConfig = {
+          apiKey: "AIzaSyBJzd4UCAgUH-SvUbw1WJDIAeyY1Kfgce4",
+          authDomain: "yalidine-locker.firebaseapp.com",
+          projectId: "yalidine-locker",
+          storageBucket: "yalidine-locker.firebasestorage.app",
+          messagingSenderId: "80966682621",
+          appId: "1:80966682621:web:19fe082c2b2fc2b582bb94",
+          measurementId: "G-0RSYKGESYP"
+        };
+        
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'yalidine-locker-demo';
+
+        // --- App State ---
+        let db, auth;
+        let monitorSessionId = null;
+        let monitorDocRef = null;
+        let html5QrcodeScanner;
+
+        // --- DOM Elements ---
+        const scannerView = document.getElementById("scanner-view");
+        const formView = document.getElementById("form-view");
+        const form = document.getElementById("locker-form");
+        const statusMessage = document.getElementById("status-message");
+        const connectedMonitorId = document.getElementById("connected-monitor-id");
+        const scanAgainButton = document.getElementById("scan-again-button");
+
+        // --- Functions ---
+
+        /**
+         * Shows a status message to the user.
+         */
+        function showStatus(message, isError = false) {
+            console.log(message);
+            statusMessage.textContent = message;
+            statusMessage.className = isError 
+                ? "text-red-600 font-medium" 
+                : "text-green-600 font-medium";
+            
+            setTimeout(() => {
+                statusMessage.textContent = "";
+            }, 4000);
+        }
+
+        /**
+         * Called when the QR code scanner successfully reads a code.
+         */
+        function onScanSuccess(decodedText, decodedResult) {
+            monitorSessionId = decodedText;
+            console.log(`Scan successful, session ID: ${monitorSessionId}`);
+
+            // Stop the scanner
+            html5QrcodeScanner.clear().catch(err => console.error("Failed to clear scanner", err));
+
+            // Set the Firestore document reference
+            try {
+                monitorDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'monitors', monitorSessionId);
+                
+                // Switch views
+                scannerView.classList.add("hidden");
+                formView.classList.remove("hidden");
+                connectedMonitorId.textContent = monitorSessionId.substring(0, 13) + "...";
+                showStatus("Successfully connected to monitor.", false);
+
+            } catch (e) {
+                showStatus(`Invalid session ID: ${e.message}`, true);
+                monitorSessionId = null;
+                html5QrcodeScanner.render(onScanSuccess, onScanFailure); // Restart scan
+            }
+        }
+
+        /**
+         * Called when the QR code scanner fails (e.g., no QR code found).
+         */
+        function onScanFailure(error) {
+            // This is called frequently, so we don't log it unless it's a real error
+            // console.warn(`Code scan error = ${error}`);
+        }
+
+        /**
+         * Handles the form submission to send the command.
+         */
+        async function handleFormSubmit(event) {
+            event.preventDefault();
+            if (!monitorDocRef) {
+                showStatus("Not connected to a monitor. Please scan again.", true);
+                return;
+            }
+
+            const lockerId = form.lockerId.value;
+            const parcelCode = form.parcelCode.value;
+            const password = form.password.value;
+
+            if (!lockerId || !parcelCode || !password) {
+                showStatus("Please fill in all fields.", true);
+                return;
+            }
+
+            const command = {
+                lockerId: parseInt(lockerId),
+                parcelCode: parcelCode,
+                password: password
+            };
+
+            try {
+                // Send the command by updating the 'commandToMonitor' field in Firestore
+                await updateDoc(monitorDocRef, { commandToMonitor: command });
+                showStatus("Command sent successfully! Check the monitor.", false);
+                form.reset(); // Clear the form
+            } catch (err) {
+                showStatus(`Error sending command: ${err.message}`, true);
+                console.error(err);
+            }
+        }
+
+        /**
+         * Resets the app to scan again.
+         */
+        function resetToScanner() {
+            monitorSessionId = null;
+            monitorDocRef = null;
+            formView.classList.add("hidden");
+            scannerView.classList.remove("hidden");
+            form.reset();
+            // Re-render the scanner
+            html5QrcodeScanner.render(onScanSuccess, onScanFailure);
+        }
+
+
+        // --- Main Initialization ---
+        function main() {
+            if (Object.keys(firebaseConfig).length === 0) {
+                alert("Firebase config not found. App cannot start.");
+                return;
+            }
+
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                setLogLevel('Debug'); // Show detailed logs
+
+                // Sign in anonymously
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        console.log(`Authenticated as: ${user.uid}`);
+                        // Auth is ready, initialize the QR scanner
+                        html5QrcodeScanner = new Html5QrcodeScanner(
+                            "qr-reader", 
+                            { fps: 10, qrbox: { width: 250, height: 250 } },
+                            /* verbose= */ false
+                        );
+                        html5QrcodeScanner.render(onScanSuccess, onScanFailure);
+                    } else {
+                        console.log("Signing in...");
+                        signInAnonymously(auth).catch((error) => {
+                            console.error(`Anonymous sign-in failed: ${error.message}`);
+                            alert(`Sign-in failed: ${error.message}`);
+                        });
+                    }
+                });
+
+                // Attach form listener
+                form.addEventListener("submit", handleFormSubmit);
+                scanAgainButton.addEventListener("click", resetToScanner);
+
+            } catch (e) {
+                console.error(`Initialization error: ${e.message}`);
+                alert(`Error: ${e.message}`);
+            }
+        }
+
+        // Load the QR Scanner library, then run main
+        const qrScanLibScript = document.createElement('script');
+        qrScanLibScript.src = "https://unpkg.com/html5-qrcode@2.0.9/dist/html5-qrcode.min.js";
+        qrScanLibScript.onload = main;
+        document.head.appendChild(qrScanLibScript);
+    </script>
+</head>
+<body class="bg-gray-100 font-sans">
+
+    <div class="container mx-auto max-w-md p-4">
+        
+        <!-- Header -->
+        <div class="flex items-center justify-center space-x-3 my-4">
+            <svg class="w-10 h-10 text-yellow-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M21 10.5h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H21m-9 4.5h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H12m0-13.5h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H12m0 6.75h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H12m-6-4.5h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H6.15m0 0H3.375c-.621 0-1.125.504-1.125 1.125v2.25c0 .621.504 1.125 1.125 1.125h2.775M6.15 15h2.775m0 0h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H9.3m0 0H6.15m0 0H3.375c-.621 0-1.125.504-1.125 1.125v2.25c0 .621.504 1.125 1.125 1.125h2.775m0 0h2.775m.375-13.5h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H9.3m0 0H6.15m0 0H3.375c-.621 0-1.125.504-1.125 1.125v2.25c0 .621.504 1.125 1.125 1.125h2.775M6.15 6h2.775m0 0h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H9.3m0 0H6.15m0 0H3.375c-.621 0-1.125.504-1.125 1.125v2.25c0 .621.504 1.125 1.125 1.125h2.775M6.15 6h2.775m0 0h.375c.621 0 1.125.504 1.125 1.125v2.25c0 .621-.504 1.125-1.125 1.125H9.3m0 0H6.15m0 0H3.375c-.621 0-1.125.504-1.125 1.125v2.25c0 .621.504 1.125 1.125 1.125h2.775" />
+            </svg>
+            <h1 class="text-2xl font-bold text-gray-800">Locker Control</h1>
+        </div>
+
+        <!-- View 1: Scanner -->
+        <div id="scanner-view" class="bg-white p-6 rounded-lg shadow-md">
+            <h2 class="text-lg font-semibold text-center mb-4">Scan Monitor QR Code</h2>
+            <div id="qr-reader" class="w-full"></div>
+            <p class="text-center text-gray-500 text-sm mt-4">Place the QR code from the monitor inside the box.</p>
+        </div>
+
+        <!-- View 2: Input Form (Hidden by default) -->
+        <div id="form-view" class="hidden">
+            <div class="bg-white p-6 rounded-lg shadow-md">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-lg font-semibold">Enter Parcel Details</h2>
+                    <button id="scan-again-button" class="text-sm text-blue-600 hover:underline">Scan Again</button>
+                </div>
+                
+                <p class="text-sm text-gray-600 mb-2">
+                    Connected to: <span id="connected-monitor-id" class="font-mono font-medium">...</span>
+                </p>
+
+                <form id="locker-form" class="space-y-4">
+                    <div>
+                        <label for="lockerId" class="block text-sm font-medium text-gray-700">Locker Number</label>
+                        <input type="number" id="lockerId" name="lockerId" placeholder="e.g., 5" required
+                               class="mt-1 block w-full px-3 py-2 bg-white border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-yellow-500 focus:border-yellow-500">
+                    </div>
+                    <div>
+                        <label for="parcelCode" class="block text-sm font-medium text-gray-700">Parcel Code</label>
+                        <input type="text" id="parcelCode" name="parcelCode" placeholder="e.g., YL-105" required
+                               class="mt-1 block w-full px-3 py-2 bg-white border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-yellow-500 focus:border-yellow-500">
+                    </div>
+                    <div>
+                        <label for="password" class="block text-sm font-medium text-gray-700">Password / PIN</label>
+                        <input type="password" id="password" name="password" placeholder="e.g., 555" required
+                               class="mt-1 block w-full px-3 py-2 bg-white border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-yellow-500 focus:border-yellow-500">
+                    </div>
+                    
+                    <button type="submit"
+                            class="w-full flex justify-center py-3 px-4 border border-transparent rounded-md shadow-sm text-lg font-medium text-gray-900 bg-yellow-400 hover:bg-yellow-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-yellow-500">
+                        Open Locker
+                    </button>
+                </form>
+                
+                <div id="status-message" class="text-center mt-4 h-6">
+                    <!-- Status messages appear here -->
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+</body>
+</html>
